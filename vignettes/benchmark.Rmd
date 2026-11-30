@@ -89,8 +89,9 @@ Rscript inst/scripts/benchmark.R all 5 5
   - `BINN, 50% of annotations removed`: a BINN on an *incomplete* knowledge
     graph (`bn_drop_edges(prop = 0.5)`), redrawn for every split.
 
-  All binnr models use the default `bn_control()`: AdamW, early stopping
-  on a 20% validation split, and no tuning.
+  All binnr models use the default `bn_control()` (AdamW, early stopping
+  on a 20% validation split) apart from the settings tuned as described
+  above. The results shown were computed with binnr 0.1.0.
 
 ```{r load}
 bench_file <- system.file("extdata", "benchmark.rds", package = "binnr")

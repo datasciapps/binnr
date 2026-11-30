@@ -3,7 +3,7 @@
 \name{node_importance}
 \alias{node_importance}
 \alias{autoplot.bn_importance}
-\title{Node importance scores}
+\title{Which genes and pathways does the model rely on?}
 \usage{
 node_importance(
   object,
@@ -16,18 +16,19 @@ node_importance(
 \method{autoplot}{bn_importance}(object, n = 15, node_type = "pathway", ...)
 }
 \arguments{
-\item{object}{A \code{bn_model}.}
+\item{object}{A fitted model from \code{\link[=bn_fit]{bn_fit()}}.}
 
-\item{new_data}{Omics data (as for \code{\link[=predict.bn_model]{predict.bn_model()}}), typically the
-training or test samples.}
+\item{new_data}{Omics data (as for \code{\link[=predict.bn_model]{predict.bn_model()}}) for the samples to
+average over, typically those the model was fitted to.}
 
 \item{covariates}{Covariates for models that use them.}
 
 \item{target}{For classification: the class whose logit is explained.
 By default, each sample's predicted class. Ignored otherwise.}
 
-\item{normalize}{If \code{TRUE}, scores are divided by their maximum within
-each node type so that they are comparable across layers.}
+\item{normalize}{If \code{TRUE}, scores are divided by the largest score of
+the same node type (input, gene or pathway), so the top node of each type
+scores 1.}
 
 \item{n}{Number of top nodes to show.}
 
@@ -41,16 +42,45 @@ A tibble of class \code{bn_importance} with columns \code{node}, \code{label},
 importance.
 }
 \description{
-Scores every node in the network (input features, genes and pathways) by
-the mean absolute \emph{gradient x activation} of the model output with respect
-to the node's embedding, a first-order attribution closely related to
-DeepLIFT and integrated gradients as used with P-NET and BINN.
+Gives every node of the network (each measured feature, gene and pathway)
+a score for how much the predictions depend on it, for the samples you
+supply.
 }
-\details{
-Explanations from BINNs can be unstable across random initialisations
-(the "Rashomon effect"). Use \code{seeds} in \code{\link[=bn_importance_stability]{bn_importance_stability()}} or
-refit with different seeds before interpreting individual pathways.
+\section{How the score is computed}{
+
+For one sample, a node's score is its value multiplied by how fast the
+prediction changes when that value changes (the gradient), in absolute
+terms: a node matters if it is both active and influential. The scores
+are averaged over the samples. This "gradient x activation" is a simple
+relative of the attribution methods used with other BINNs (DeepLIFT,
+integrated gradients, SHAP); it is not identical to any of them.
 }
+
+\section{How to read it, and how not to}{
+
+\itemize{
+\item Scores are comparable \strong{within} a node type (among pathways, among
+genes), not between types. \code{normalize = TRUE} divides by the largest
+score of each type.
+\item A high score says the \emph{model} uses the node, not that the biology is
+causal. A pathway with many members has more ways to matter than a
+small one.
+\item Scores can differ a good deal between fits that predict equally well
+(the "Rashomon effect"). Before interpreting individual pathways, check
+with \code{\link[=bn_importance_stability]{bn_importance_stability()}} that their ranking survives refitting
+with different seeds.
+\item Clinical covariates are not nodes of the graph and get no score. To see
+what the omics add beyond them, compare cross-validated performance with
+and without the omics (see \code{vignette("survival-workflow")}).
+\item Inputs are scored on the scale the model sees (after scaling).
+\item With \code{missing = "indicator"} (see \code{\link[=bn_control]{bn_control()}}) the missing-value
+flags appear as inputs of their own, in layers named \verb{<layer>.missing};
+a high score there means the model uses the fact that a value is
+missing. With \code{missing = "mask"} a node that is missing for a sample
+scores zero for that sample.
+}
+}
+
 \examples{
 \dontshow{if (binnr::tcga_cached("BRCA") && torch::torch_is_installed()) withAutoprint(\{ # examplesIf}
 brca <- tcga_cohort("BRCA")

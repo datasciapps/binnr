@@ -15,7 +15,14 @@
 A ggplot object.
 }
 \description{
-Plot training history
+Shows the loss after every epoch for the training samples and for the
+samples held out for validation, with a dashed line at the epoch whose
+weights were kept. See "How training works" in \code{\link[=bn_control]{bn_control()}} for what the
+curves mean and what to do about their shape. The two curves are not on the
+same scale: the training loss is measured while the weights are still
+changing and with dropout switched on, and for survival outcomes the loss
+also depends on how many patients are compared. Read the shape of each
+curve, not the gap between them.
 }
 \examples{
 \dontshow{if (binnr::tcga_cached("BRCA") && torch::torch_is_installed() && requireNamespace("ggplot2", quietly = TRUE)) withAutoprint(\{ # examplesIf}

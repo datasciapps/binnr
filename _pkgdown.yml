@@ -2,6 +2,13 @@ url: https://datasciapps.github.io/binnr/
 destination: pkgdown
 template:
   bootstrap: 5
+articles:
+  - title: Start here
+    navbar: ~
+    contents:
+      - survival-workflow
+      - binnr
+      - benchmark
 reference:
   - title: Knowledge graphs
     contents:
@@ -18,6 +25,7 @@ reference:
       - bn_arch
       - bn_control
       - bn_tune
+      - bn_cv
       - predict.bn_model
       - tidy.bn_model
       - autoplot.bn_model
@@ -28,10 +36,13 @@ reference:
       - bn_importance_stability
   - title: Data
     contents:
-      - brca
-      - prad
+      - bn_simulate
+      - tcga_cohort
+      - hartman_aki
+      - pnet_prostate
       - reactome_tcga
       - mae_to_omics
+      - binnr_cache_dir
   - title: internal
     contents:
       - reexports

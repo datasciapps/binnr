@@ -2,7 +2,7 @@
 % Please edit documentation in R/arch.R
 \name{bn_arch}
 \alias{bn_arch}
-\title{Network architecture specification}
+\title{Choose the shape of the network}
 \usage{
 bn_arch(
   preset = c("binn", "gnn"),
@@ -15,56 +15,101 @@ bn_arch(
 )
 }
 \arguments{
-\item{preset}{Optional starting point: \code{"binn"} (the defaults) or \code{"gnn"}
-(4-dimensional node embeddings with GCN-style shared weights, i.e. mean
-aggregation followed by a learnable transform per level). Other
-arguments override the preset.}
+\item{preset}{A starting point: \code{"binn"} (the defaults described below) or
+\code{"gnn"} (\code{hidden_dim = 4} and \code{weights = "shared"}). Any other argument
+you give overrides the preset.}
 
-\item{hidden_dim}{Dimension of each node's embedding.}
+\item{hidden_dim}{How many numbers represent each gene and pathway. Default
+1.}
 
-\item{weights}{\code{"edge"} (one learnable weight per edge, as in BINNs) or
-\code{"shared"} (fixed mean aggregation with learnable per-level transforms).}
+\item{weights}{\code{"edge"} (default; one learned weight per link) or
+\code{"shared"} (plain averages).}
 
-\item{readout}{Which nodes feed the prediction head: \code{"roots"} (top-level
-pathways, as in BINNs) or \code{"pathways"} (all pathway nodes, akin to
-deep supervision / graph-level pooling).}
+\item{readout}{\code{"roots"} (default; predict from the top-level pathways) or
+\code{"pathways"} (predict from all pathways).}
 
-\item{activation}{Activation function: \code{"tanh"}, \code{"relu"}, \code{"gelu"},
-\code{"sigmoid"} or \code{"identity"}.}
+\item{activation}{\code{"tanh"} (default), \code{"relu"}, \code{"gelu"}, \code{"sigmoid"} or
+\code{"identity"} (none).}
 
-\item{dropout}{Dropout probability applied to hidden node embeddings.}
+\item{dropout}{Probability, between 0 and 1, of switching a node off
+during training. Default 0.1.}
 
-\item{gene_layer}{Whether to add a gene node combining all omics features
-of each gene before the first pathway layer (as in P-NET). \code{NULL}
-(default) uses a gene layer only for multi-omics inputs.}
+\item{gene_layer}{\code{TRUE} or \code{FALSE}; \code{NULL} (default) means \code{TRUE} when
+there is more than one omics layer.}
 }
 \value{
-An object of class \code{bn_arch}.
+An object of class \code{bn_arch}, to pass to \code{\link[=bn_fit]{bn_fit()}}.
 }
 \description{
-Describes how information flows through the knowledge graph. The defaults
-reproduce a classic feedforward BINN (one scalar node per pathway, a
-distinct weight on every edge, predictions from the top-level pathways
-only); each argument relaxes one of the constraints discussed in
-"Are BINNs just GNNs with extra steps?".
+\code{bn_arch()} collects the settings that decide how a prediction is computed
+from the pathway graph. The defaults give the classic biologically informed
+neural network (BINN) and are a sensible place to start; pass the result to
+\code{\link[=bn_fit]{bn_fit()}} as \code{arch}.
 }
-\details{
-Message passing follows a \emph{topological} schedule: each pathway node is
-updated once, after all of its children, as
+\section{How a prediction is computed}{
+
+The network has one node for every measured feature, every gene and every
+pathway in the graph, and it works upwards. Each pathway takes the values
+of the genes (and smaller pathways) that belong to it, combines them into
+a value of its own, and passes that on to the larger pathways it belongs
+to. The prediction is then a weighted sum of the values of the pathways at
+the top, plus any clinical covariates. Computing each node from the nodes
+that feed it is what the graph neural network literature calls \emph{message
+passing}.
+
+The settings below change one step of this each:
+\itemize{
+\item \strong{How a pathway combines its members} (\code{weights}). With \code{"edge"}, every
+gene-pathway link has its own learned weight, so a pathway is a weighted
+sum of its members, as in the published BINNs (P-NET, BINN). With
+\code{"shared"}, a pathway takes the plain average of its members and only a
+handful of weights per level are learned: far fewer parameters, at the
+price of treating all members of a pathway alike.
+\item \strong{How much a node can hold} (\code{hidden_dim}). With 1, each gene and
+pathway is summarised by a single number, which can be read as an
+"activity score" and is the easiest to interpret. Larger values give each
+node several numbers, which is more flexible and harder to interpret.
+\item \strong{Which pathways the prediction is read from} (\code{readout}). \code{"roots"}
+uses only the top-level pathways, so all information has to travel up the
+whole hierarchy. \code{"pathways"} lets every pathway contribute directly.
+\item \strong{The squashing function} (\code{activation}) applied to each node's value.
+\code{"tanh"} keeps values between -1 and 1 and is the default.
+\item \strong{Dropout} (\code{dropout}), a guard against overfitting: during training
+each node is switched off at random with this probability, so the model
+cannot come to rely on any single one. \code{0} turns it off.
+\item \strong{A gene layer} (\code{gene_layer}). With several omics layers (say RNA and
+protein), the measurements of one gene are first combined into a gene
+node, which then feeds the pathways. With one layer this step is skipped.
+}
+}
+
+\section{Which settings to choose}{
+
+Start with \code{bn_arch()}. With a few hundred samples, simpler is safer:
+keep \code{hidden_dim = 1}. If you want to compare alternatives, let
+\code{\link[=bn_tune]{bn_tune()}} choose among a few and \code{\link[=bn_cv]{bn_cv()}} tell you whether it helped.
+}
+
+\section{For readers who know the literature}{
+
+Each node is updated once, after all the nodes that feed it, as
 \deqn{h_v = \sigma\left(\sum_{u \to v} w_{uv}\, h_u W_{\ell(v)} + b_v\right),}
-where \code{hidden_dim} sets the dimension of \eqn{h_v}, \code{weights = "edge"}
-learns a separate scalar \eqn{w_{uv}} for each edge while
-\code{weights = "shared"} fixes \eqn{w_{uv} = 1/\mathrm{indeg}(v)} (mean
-aggregation, as in a GCN), and \eqn{W_\ell} is a \code{hidden_dim} x
-\code{hidden_dim} matrix shared by all nodes at level \eqn{\ell} (omitted when
+where \code{hidden_dim} is the dimension of \eqn{h_v}; \code{weights = "edge"}
+learns a scalar \eqn{w_{uv}} per edge and \code{weights = "shared"} fixes
+\eqn{w_{uv} = 1/\mathrm{indeg}(v)} (mean aggregation, as in a graph
+convolutional network); and \eqn{W_\ell} is a \code{hidden_dim} x \code{hidden_dim}
+matrix shared by the nodes of level \eqn{\ell} (left out when
 \code{hidden_dim = 1} and \code{weights = "edge"}, which is exactly a masked sparse
-linear layer). Because updates follow the DAG, edges that skip levels need
-no padding nodes. To reproduce the \emph{stratified} schedule of feedforward
-BINNs (P-NET, BINN), which updates one padded stratum at a time, fit a
-graph prepared with \code{\link[=bn_pad]{bn_pad()}} instead.
+linear layer). Because updates follow the graph, links that skip levels
+need no padding nodes. To reproduce the layer-by-layer schedule of
+feedforward BINNs, fit a graph prepared with \code{\link[=bn_pad]{bn_pad()}}.
 }
+
 \examples{
 bn_arch()                      # classic BINN
-bn_arch("gnn")                 # relaxed graph neural network
-bn_arch(hidden_dim = 4)        # BINN with 4-d pathway embeddings
+bn_arch(readout = "pathways")  # ... predicting from every pathway
+bn_arch("gnn")                 # averages instead of per-link weights
+}
+\seealso{
+\code{\link[=bn_control]{bn_control()}} for the settings that govern training.
 }

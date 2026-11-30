@@ -10,11 +10,17 @@ print.bn_model <- function(x, ...) {
   cat_bullets(c(
     "Omics: {paste0(names(x$network$keep), ' (', lengths(x$network$keep), ')', collapse = ', ')}",
     "Graph: {length(unique(nodes$gene[nodes$type == 'input']))} gene{?s}, {sum(nodes$type == 'pathway')} pathway{?s}, {length(x$network$src)} edge{?s}, depth {max(nodes$level)}",
-    "Architecture: {x$arch$preset} preset, embedding dim {x$arch$hidden_dim}, {x$arch$weights} weights, {x$arch$readout} readout",
-    "Covariates: {if (x$n_cov > 0) paste(x$n_cov, 'column(s) (late fusion)') else 'none'}",
-    "{format(x$n_params, big.mark = ',')} parameters; trained on {x$n_train} of {x$n} samples",
-    "Best epoch {x$best_epoch} of {nrow(x$history)} (loss {signif(x$best_loss, 4)}, {round(x$elapsed, 1)}s)"
+    "Architecture: {x$arch$hidden_dim} number{?s} per node, {x$arch$weights} weights, {x$arch$readout} readout",
+    "Covariates: {if (x$n_cov > 0) paste(x$n_cov, 'column(s), added to the final prediction') else 'none'}",
+    "Missing omics values: {missing_summary(x)}",
+    "{format(x$n_params, big.mark = ',')} parameters; trained on {x$n_train} of {x$n} samples{if (x$n > x$n_train) paste0(', ', x$n - x$n_train, ' held out for validation') else ''}",
+    "{training_summary(x)}"
   ))
+  if (!is.null(x$graph_source)) cat_bullets("Graph source: {format_source(x$graph_source)}")
+  if (!is.null(x$tuning)) {
+    cat_bullets("Chosen by bn_tune() from {nrow(x$tuning)} candidate setting{?s}; see {.code $tuning}")
+  }
+  if (!is.null(x$seed)) cat_bullets("Seed: {x$seed}")
   invisible(x)
 }
 
@@ -97,6 +103,15 @@ generics::glance
 
 #' Plot training history
 #'
+#' Shows the loss after every epoch for the training samples and for the
+#' samples held out for validation, with a dashed line at the epoch whose
+#' weights were kept. See "How training works" in [bn_control()] for what the
+#' curves mean and what to do about their shape. The two curves are not on the
+#' same scale: the training loss is measured while the weights are still
+#' changing and with dropout switched on, and for survival outcomes the loss
+#' also depends on how many patients are compared. Read the shape of each
+#' curve, not the gap between them.
+#'
 #' @param object A `bn_model`.
 #' @param ... Unused.
 #' @return A ggplot object.
@@ -129,4 +144,27 @@ autoplot.bn_model <- function(object, ...) {
 plot.bn_model <- function(x, ...) {
   print(autoplot.bn_model(x, ...))
   invisible(x)
+}
+
+# One line for print(): how much was missing and what was done about it
+missing_summary <- function(x) {
+  pm <- x$prop_missing
+  if (is.null(pm) || all(pm == 0)) return("none")
+  how <- switch(missing_method(x), indicator = "flagged by indicators", mask = "masked",
+                impute = "mean-imputed")
+  paste0(paste0(names(pm), " ", format_percent(pm), collapse = ", "), " (", how, ")")
+}
+
+# One line for print(): how long training ran and what the loss is
+training_summary <- function(x) {
+  unit <- switch(x$family,
+    classification = "cross-entropy",
+    regression = "mean squared error of the standardised outcome",
+    cox = "negative log partial likelihood per event"
+  )
+  if (is.na(x$best_loss)) {
+    return(paste0("Trained for ", nrow(x$history), " epochs with no validation set (", round(x$elapsed, 1), "s)"))
+  }
+  paste0("Stopped after ", nrow(x$history), " epochs; weights kept from epoch ", x$best_epoch,
+         ", validation loss ", signif(x$best_loss, 4), " (", unit, "; ", round(x$elapsed, 1), "s)")
 }

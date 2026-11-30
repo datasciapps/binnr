@@ -2,7 +2,7 @@
 % Please edit documentation in R/arch.R
 \name{bn_control}
 \alias{bn_control}
-\title{Training options}
+\title{Choose how the network is trained}
 \usage{
 bn_control(
   epochs = 200L,
@@ -13,46 +13,156 @@ bn_control(
   validation = 0.2,
   patience = 20L,
   scale = TRUE,
+  missing = c("indicator", "mask", "impute", "fail"),
   seed = NULL,
   verbose = FALSE,
   device = "cpu"
 )
 }
 \arguments{
-\item{epochs}{Maximum number of passes through the training data.}
+\item{epochs}{The largest number of passes through the training samples.
+Default 200.}
 
-\item{batch_size}{Mini-batch size. \code{NULL} uses 64 for classification and
-regression, and the full training set for Cox models (whose partial
-likelihood depends on the risk set).}
+\item{batch_size}{How many samples are used for each adjustment of the
+weights. \code{NULL} (default) uses 64, or for survival outcomes all training
+samples at once. For survival outcomes the loss compares each patient
+with those still at risk, so with a smaller \code{batch_size} the comparison
+is made within each batch only.}
 
-\item{lr}{Learning rate for the AdamW optimiser.}
+\item{lr}{Learning rate: the size of each adjustment. Default 0.005.}
 
-\item{weight_decay}{Decoupled weight decay (L2 regularisation).}
+\item{weight_decay}{How strongly weights are shrunk towards zero at each
+step (the AdamW optimiser; intercepts are not shrunk). See "What to
+change, and when" for its scale.}
 
-\item{l1}{L1 penalty on edge weights (encourages sparse explanations).}
+\item{l1}{Penalty on the absolute size of the gene-pathway link weights.
+Default 0 (none). Only for \code{weights = "edge"}.}
 
-\item{validation}{Fraction of samples held out for early stopping
-(stratified by class for classification). Use \code{0} to disable.}
+\item{validation}{Fraction of the samples held out for early stopping,
+between 0 and 1. Default 0.2. The held-out samples are chosen at random,
+keeping the proportion of each class (or, for survival outcomes, of
+events) the same as in the rest. \code{0} holds nothing out.}
 
-\item{patience}{Stop after this many epochs without improvement in
-validation loss; the best weights are restored.}
+\item{patience}{How many epochs without improvement in the validation
+loss to wait before stopping. Default 20.}
 
-\item{scale}{Standardise omics features and numeric covariates using
-training-set means and standard deviations.}
+\item{scale}{Put every feature on a common scale (mean 0, standard
+deviation 1) before fitting? \code{TRUE} (default) or \code{FALSE}, or a named
+vector to decide per omics layer, e.g. \code{c(rna = TRUE, mutation = FALSE)}
+to leave a 0/1 mutation layer as it is. Covariates and numeric outcomes
+are scaled unless \code{scale = FALSE}. Means and standard deviations are
+computed from the training samples only (not the held-out validation
+samples) and stored in the model, so new data are scaled in the same way.}
 
-\item{seed}{Optional integer seed for reproducible initialisation, data
-splitting and batching.}
+\item{missing}{What to do with missing omics values: \code{"indicator"}
+(default), \code{"mask"}, \code{"impute"} or \code{"fail"}. See "Missing values".}
 
-\item{verbose}{Print progress.}
+\item{seed}{An integer making the fit repeatable: it fixes the initial
+weights, which samples are held out and the order of training. \code{NULL}
+(default) draws one and records it in the fitted model.}
 
-\item{device}{Torch device, e.g. \code{"cpu"} or \code{"cuda"}.}
+\item{verbose}{Print the loss every ten epochs?}
+
+\item{device}{Where torch computes: \code{"cpu"} (default) or \code{"cuda"} for a
+graphics card.}
 }
 \value{
-An object of class \code{bn_control}.
+An object of class \code{bn_control}, to pass to \code{\link[=bn_fit]{bn_fit()}}.
 }
 \description{
-Training options
+\code{bn_control()} collects the settings that govern training: how long, how
+strongly the model is held back from overfitting, how the data are
+prepared, and what happens to missing values. The defaults are a
+reasonable start; pass the result to \code{\link[=bn_fit]{bn_fit()}} as \code{control}.
 }
+\section{How training works}{
+
+Training adjusts the weights of the network step by step to reduce a
+\emph{loss}, a number that measures how badly the current predictions fit the
+outcome (cross-entropy for classes, squared error for numbers, the
+negative partial likelihood for survival times). One pass through the
+training samples is called an \emph{epoch}.
+
+A network trained for long enough fits its training samples better and
+better, and at some point starts fitting their noise. To stop before
+that, a fraction of the samples (\code{validation}) is held out: they are not
+used to adjust the weights, only to compute the loss after every epoch.
+Training stops once this \emph{validation loss} has not improved for
+\code{patience} epochs, and the weights from the best epoch are kept. This is
+called \emph{early stopping}. \code{plot(fit)} shows both curves.
+
+With \code{validation = 0} nothing is held out, so there is nothing to tell
+when to stop: the network trains for exactly \code{epochs} epochs and the final
+weights are kept.
+}
+
+\section{What to change, and when}{
+
+\itemize{
+\item If \code{plot(fit)} shows the validation loss still falling at the last
+epoch, raise \code{epochs}.
+\item If the validation loss jumps around or training "diverges", lower \code{lr}.
+\item To hold the model back more strongly (few samples, many features),
+raise the \code{dropout} of \code{\link[=bn_arch]{bn_arch()}} or \code{weight_decay}. Note the scale of
+\code{weight_decay}: each training step shrinks the weights by the fraction
+\code{lr * weight_decay}, so at the default learning rate values below about
+0.1 have almost no effect. The default (0.001) is a very light touch.
+\item \code{l1} pushes the weights of unhelpful gene-pathway links towards zero.
+It makes them small, not exactly zero.
+\item Set \code{seed} whenever a result should be repeatable. If you do not, a
+seed is drawn and stored in the fitted model (\code{fit$seed}), so the fit can
+still be repeated afterwards.
+}
+}
+
+\section{Missing values}{
+
+\code{missing} says what happens to missing values (\code{NA}) in the omics data,
+both when fitting and when predicting. A patient who lacks a whole omics
+layer is simply a row of \code{NA} in that layer.
+\itemize{
+\item \code{"indicator"} (default). For every feature that has missing values, the
+network gets a second input that is 1 where the value is missing and 0
+where it is present, connected to the same pathways as the feature
+itself. The missing value is replaced by a placeholder (the feature's
+mean in the training samples); because the flag has weights of its own,
+the network learns what a missing value should count for, including
+nothing at all. No value is estimated for the patient. This is the
+missing-indicator method (Ferrini et al., 2026). It is the only option
+here that can use the fact that a value is missing, which matters when
+values are missing for a reason, such as falling below a detection
+limit. Its cost is extra weights: with scattered missing values in many
+features and few samples, it can do worse than the simpler options.
+\item \code{"mask"}. A missing value sends nothing into the network. Each gene or
+pathway adds up what its observed members send and multiplies the total
+by (number of members) / (number observed), so the total is on the same
+scale whether or not something is missing; with \code{weights = "shared"}
+this is the average of the observed members. A node with no observed
+member is itself missing, and so on upwards. No extra weights, but a
+node computed from only a few of its members is noisier.
+\item \code{"impute"}. Each missing value is replaced by the feature's mean in the
+training samples.
+\item \code{"fail"}. Stop with an error.
+}
+
+\code{"mask"} and \code{"impute"} both assume that whether a value is missing tells
+you nothing about the outcome. None of the options is best everywhere; if
+it matters, put \code{missing} in the grid of \code{\link[=bn_tune]{bn_tune()}} or compare the
+options with \code{\link[=bn_cv]{bn_cv()}}.
+
+Missing outcomes and covariates are a different matter and are never
+filled in: the formula method of \code{\link[=bn_fit]{bn_fit()}} drops those samples with a
+message.
+}
+
 \examples{
 bn_control(epochs = 50, seed = 1)
+bn_control(missing = "mask", scale = c(rna = TRUE, mutation = FALSE))
+}
+\references{
+Ferrini, F. et al. (2026). Rethinking GNNs and missing
+features: challenges, evaluation and a robust solution. arXiv:2601.04855.
+}
+\seealso{
+\code{\link[=bn_arch]{bn_arch()}} for the settings that shape the network.
 }

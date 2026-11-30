@@ -136,6 +136,7 @@ bn_module <- torch::nn_module(
       self$register_buffer(paste0("eid_", k), long(s$edge_id))
       self$register_buffer(paste0("norm_", k), flt(s$norm))
       self$register_buffer(paste0("bidx_", k), long(s$nodes - net$n_input))
+      self$register_buffer(paste0("deg_", k), flt(net$indeg[s$nodes]))
     }
     self$n_per_level <- vapply(net$schedule, function(s) length(s$nodes), integer(1))
     readout <- sort(if (arch$readout == "roots") net$roots else union(net$roots, net$pathways))
@@ -168,19 +169,31 @@ bn_module <- torch::nn_module(
     self$n_cov <- n_cov
   },
 
-  propagate = function(x) {
-    # x: batch x n_input
+  # x: batch x n_input. obs: NULL, or a batch x n_input 0/1 tensor marking
+  # which inputs were observed. With `obs`, a missing node sends no message; a
+  # node sums the messages of its observed inputs, scaled up by (number of
+  # inputs) / (number observed) so the sum keeps its scale; and a node none of
+  # whose inputs is observed is itself missing. With everything observed the
+  # factor is 1 and the result is the same as without `obs`.
+  # Returns the node states level by level; attribute "obs" holds the matching
+  # 0/1 tensors (batch x nodes in level), or NULL.
+  propagate = function(x, obs = NULL) {
     h0 <- x$unsqueeze(3)
     if (self$d > 1) {
       h0 <- h0 * self$embed$index_select(1, self$input_mod)$unsqueeze(1)
     }
     levels <- list(h0)
+    seen <- if (is.null(obs)) NULL else list(obs)
     for (k in seq_len(self$n_levels)) {
       src_levels <- self$groups[[k]]
-      parts <- lapply(seq_along(src_levels), function(gi) {
-        levels[[src_levels[[gi]] + 1L]]$index_select(2, self[[paste0("src_", k, "_", gi)]])
-      })
-      m <- if (length(parts) == 1L) parts[[1]] else torch::torch_cat(parts, dim = 2)
+      # one entry per incoming edge of level k, taken from the edge's source
+      gather <- function(states) {
+        parts <- lapply(seq_along(src_levels), function(gi) {
+          states[[src_levels[[gi]] + 1L]]$index_select(2, self[[paste0("src_", k, "_", gi)]])
+        })
+        if (length(parts) == 1L) parts[[1]] else torch::torch_cat(parts, dim = 2)
+      }
+      m <- gather(levels)
       if (self$use_transform) {
         m <- m$matmul(self$level_weight[k, , ])
       }
@@ -190,27 +203,53 @@ bn_module <- torch::nn_module(
         self[[paste0("norm_", k)]]
       }
       m <- m * w$view(c(1, -1, 1))
+      dst <- self[[paste0("dst_", k)]]
+      if (!is.null(seen)) {
+        from_obs <- gather(seen)
+        m <- m * from_obs$unsqueeze(3)
+      }
       agg <- torch::torch_zeros(x$size(1), self$n_per_level[[k]], self$d,
                                 device = x$device, dtype = m$dtype)
-      agg <- agg$index_add(2, self[[paste0("dst_", k)]], m)
+      agg <- agg$index_add(2, dst, m)
+      if (!is.null(seen)) {
+        n_obs <- torch::torch_zeros(x$size(1), self$n_per_level[[k]],
+                                    device = x$device, dtype = m$dtype)
+        n_obs <- n_obs$index_add(2, dst, from_obs)
+        agg <- agg * (self[[paste0("deg_", k)]] / n_obs$clamp(min = 1))$unsqueeze(3)
+      }
       b <- self$bias$index_select(1, self[[paste0("bidx_", k)]])
       h <- self$drop(self$act(agg + b$unsqueeze(1)))
+      if (!is.null(seen)) {
+        seen[[k + 1L]] <- (n_obs > 0)$to(dtype = m$dtype)
+        h <- h * seen[[k + 1L]]$unsqueeze(3)
+      }
       levels[[k + 1L]] <- h
     }
+    attr(levels, "obs") <- seen
     levels
   },
 
+  # The head reads the readout nodes; missing ones are left out and the rest
+  # scaled up in the same way as inside the network.
   readout_head = function(levels, cov = NULL) {
-    parts <- lapply(self$readout_levels, function(j) {
-      levels[[j + 1L]]$index_select(2, self[[paste0("read_", j)]])
-    })
-    z <- if (length(parts) == 1L) parts[[1]] else torch::torch_cat(parts, dim = 2)
+    read <- function(states) {
+      parts <- lapply(self$readout_levels, function(j) {
+        states[[j + 1L]]$index_select(2, self[[paste0("read_", j)]])
+      })
+      if (length(parts) == 1L) parts[[1]] else torch::torch_cat(parts, dim = 2)
+    }
+    z <- read(levels)
+    seen <- attr(levels, "obs")
+    if (!is.null(seen)) {
+      r <- read(seen)
+      z <- z * (r$size(2) / r$sum(dim = 2, keepdim = TRUE)$clamp(min = 1))$unsqueeze(3)
+    }
     z <- z$flatten(start_dim = 2)
     if (!is.null(cov)) z <- torch::torch_cat(list(z, cov), dim = 2)
     self$head(z)
   },
 
-  forward = function(x, cov = NULL) {
-    self$readout_head(self$propagate(x), cov)
+  forward = function(x, cov = NULL, obs = NULL) {
+    self$readout_head(self$propagate(x, obs), cov)
   }
 )

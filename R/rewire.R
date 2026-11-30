@@ -28,6 +28,13 @@
 #' Genes that end up with no pathway are dropped from `"bernoulli"` and
 #' `"pathway_size"` graphs.
 #'
+#' **Restrict the graph to your measured genes first.** [bn_fit()] removes
+#' genes you did not measure after the graph has been randomised. If the graph
+#' still contains unmeasured genes, measured and unmeasured genes trade places
+#' during randomisation and what the null model claims to preserve no longer
+#' holds for the part that is fitted. So write
+#' `bn_rewire(bn_prune(g, genes = colnames(x)))`, not `bn_rewire(g)`.
+#'
 #' @param graph A [bn_graph].
 #' @param method One of `"degree"`, `"pathway_size"`, `"bernoulli"`, `"genes"`.
 #' @param n_swaps For `"degree"`, number of attempted swaps per edge.
@@ -77,7 +84,7 @@ bn_rewire <- function(graph, method = c("degree", "pathway_size", "bernoulli", "
                   labels = stats::setNames(n$label, n$name))
   out <- mark_dummies(out, n$name[n$type == "dummy"])
   attr(out, "null_model") <- method
-  out
+  keep_source(out, graph)
 }
 
 #' Pad a knowledge graph into strata (as in feedforward BINNs)
@@ -141,7 +148,7 @@ bn_pad <- function(graph, roots = TRUE) {
   labels <- stats::setNames(n$label, n$name)
   out <- bn_graph(edges, genes = n$name[n$type == "gene"], labels = labels)
   d <- unique(dummy)
-  mark_dummies(out, d, labels = paste0(labels[sub("@[0-9]+$", "", d)], " (copy)"))
+  keep_source(mark_dummies(out, d, labels = paste0(labels[sub("@[0-9]+$", "", d)], " (copy)")), graph)
 }
 
 # Set node type "dummy" (and optionally labels) on padding nodes
@@ -188,5 +195,5 @@ bn_drop_edges <- function(graph, prop = 0.5, seed = NULL) {
                   labels = stats::setNames(n$label, n$name))
   out <- bn_prune(out)
   attr(out, "dropped") <- prop
-  out
+  keep_source(out, graph)
 }

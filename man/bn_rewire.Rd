@@ -54,6 +54,13 @@ models, and checking that the model can exploit a \emph{known} planted signal at
 all, guards against over-interpreting a single "real vs random" result.
 Genes that end up with no pathway are dropped from \code{"bernoulli"} and
 \code{"pathway_size"} graphs.
+
+\strong{Restrict the graph to your measured genes first.} \code{\link[=bn_fit]{bn_fit()}} removes
+genes you did not measure after the graph has been randomised. If the graph
+still contains unmeasured genes, measured and unmeasured genes trade places
+during randomisation and what the null model claims to preserve no longer
+holds for the part that is fitted. So write
+\code{bn_rewire(bn_prune(g, genes = colnames(x)))}, not \code{bn_rewire(g)}.
 }
 \examples{
 g <- pathway_graph(reactome_tcga$gene_sets, reactome_tcga$hierarchy)

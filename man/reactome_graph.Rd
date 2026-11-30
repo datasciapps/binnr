@@ -29,7 +29,11 @@ accessions) for the input nodes.}
 \code{redundant}.}
 }
 \value{
-A \link{bn_graph} with pathway names as node labels.
+A \link{bn_graph} with pathway names as node labels. Its attribute
+\code{"source"} records the Reactome release, the download date and a checksum
+of each file; it is printed with the graph, kept by \code{\link[=bn_prune]{bn_prune()}},
+\code{\link[=bn_rewire]{bn_rewire()}}, \code{\link[=bn_pad]{bn_pad()}} and \code{\link[=bn_drop_edges]{bn_drop_edges()}}, and stored in models
+fitted on the graph.
 }
 \description{
 Downloads the current Reactome gene sets and pathway hierarchy
@@ -40,6 +44,19 @@ with \code{"uniprot"} they come from \code{UniProt2Reactome.txt} (UniProt access
 annotated to their lowest-level pathways), which is what proteomics data
 such as \code{\link[=hartman_aki]{hartman_aki()}} use.
 }
+\section{Reproducibility}{
+
+Reactome publishes a new release about four times a year and serves only
+the current one at the address this function downloads from. Files are
+downloaded once and then reused from the cache, so two people (or one
+person on two computers) can end up with different releases without
+noticing. To make an analysis repeatable, report the release shown when
+the graph is printed, and keep the graph itself with the analysis:
+\code{saveRDS(g, "reactome_graph.rds")}, then \code{g <- readRDS(...)} instead of
+calling \code{reactome_graph()} again. Files cached by binnr 0.1.0 have no
+recorded release; use \code{refresh = TRUE} once.
+}
+
 \examples{
 \dontshow{if (interactive()) withAutoprint(\{ # examplesIf}
 g <- reactome_graph(min_genes = 5)

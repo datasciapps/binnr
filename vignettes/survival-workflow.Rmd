@@ -1,0 +1,496 @@
+---
+title: "A complete survival analysis with binnr, step by step"
+author:
+  - name: David Selby
+    affiliation: Deutsches Forschungszentrum für Künstliche Intelligenz (DFKI)
+    email: david_antony.selby@dfki.de
+date: "`r Sys.Date()`"
+output:
+  BiocStyle::html_document:
+    toc_float: true
+vignette: >
+  %\VignetteIndexEntry{A complete survival analysis, step by step}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>", fig.width = 7, fig.height = 4, dpi = 96)
+run <- torch::torch_is_installed() && requireNamespace("survival", quietly = TRUE)
+knitr::opts_chunk$set(eval = run)
+```
+
+This vignette takes a cohort with a survival outcome, clinical variables and
+two omics layers, one of them incomplete, and carries an analysis through to
+the end: checking the inputs, a baseline to beat, fitting, an honest estimate
+of performance, choosing settings, missing values, interpretation, and what to
+write in the methods section. It assumes you know R and survival analysis, and
+nothing about neural networks or about this package. Terms are explained
+where they first appear, and collected in a glossary at the end.
+
+The data are made up by `bn_simulate()`, so everything runs in a couple of
+minutes without downloading anything, and we know the right answer: risk
+depends on pathways `PW01` and `PW02` and on age.
+
+```{r load}
+library(binnr)
+library(survival)
+```
+
+# The idea in brief
+
+We want to predict an outcome from thousands of molecular measurements on a
+few hundred patients. A model free to combine the measurements in any way
+will find patterns that are not there. A *biologically informed neural
+network* (BINN) restricts the model to combinations that biology suggests:
+
+1. the measurements of a gene (its RNA, its protein, ...) are combined into
+   one value for the **gene**;
+2. the genes of a **pathway** are combined into one value for the pathway;
+3. pathways are combined into the larger pathways that contain them;
+4. the prediction is a weighted sum of the top-level pathways, plus any
+   clinical covariates.
+
+Which gene belongs to which pathway comes from a database such as Reactome.
+The weights in every combination are learned from the data. The result is a
+model whose internal values are named genes and pathways, which is what makes
+it possible to ask afterwards what it relies on.
+
+# The three things you need
+
+```{r data}
+sim <- bn_simulate(n = 300, seed = 1)
+```
+
+**1. Omics data: one matrix per layer.** Rows are patients and columns are
+genes. The column names must be gene identifiers of the kind the pathway graph
+uses (gene symbols, say). Put the layers in a named list.
+
+```{r omics}
+omics <- sim$omics
+str(omics)
+omics$rna[1:3, 1:4]
+```
+
+**2. Clinical data: one row per patient.** Here: age, sex, the follow-up time
+in years and whether the event was observed (1) or the patient was censored
+(0).
+
+```{r clinical}
+clinical <- sim$clinical
+head(clinical)
+```
+
+**3. A pathway graph**, saying which gene belongs to which pathway and which
+pathway to which larger pathway.
+
+```{r graph}
+g <- sim$graph
+g
+```
+
+For real data you would get the graph from Reactome. This downloads the
+current release once and keeps it:
+
+```{r reactome, eval = FALSE}
+g <- reactome_graph()                          # columns named by gene symbol
+g <- reactome_graph(identifiers = "uniprot")   # columns named by UniProt accession
+g                                              # prints the Reactome release
+saveRDS(g, "reactome_graph.rds")               # keep it with the analysis
+```
+
+Reactome changes several times a year, so save the graph you used alongside
+your results and load that file in future, instead of downloading again. Any
+other gene sets can be turned into a graph with `pathway_graph()`.
+
+# Check the inputs before fitting anything
+
+Three things go wrong in practice, and all three are quick to check.
+
+**Are the patients in the same order everywhere?** Rows are matched by
+position. If the tables have row names, `bn_fit()` checks them for you, but it
+cannot check tables without names.
+
+```{r check-order}
+stopifnot(identical(rownames(omics$rna), rownames(clinical)),
+          identical(rownames(omics$protein), rownames(clinical)))
+```
+
+**Do the gene identifiers match the graph?** Only features whose gene is in
+the graph can be used. A low overlap usually means the wrong kind of
+identifier (Ensembl ids against gene symbols, for example).
+
+```{r check-ids}
+graph_genes <- bn_nodes(g)$name[bn_nodes(g)$type == "gene"]
+sapply(omics, function(m) mean(colnames(m) %in% graph_genes))
+```
+
+**How much is missing, and in what pattern?** Here the RNA layer is complete.
+In the protein layer some patients have nothing at all, and the others have
+a few values missing here and there.
+
+```{r check-missing}
+sapply(omics, function(m) mean(is.na(m)))             # share of values missing
+table(no_protein_at_all = rowSums(!is.na(omics$protein)) == 0)
+```
+
+Nothing needs to be done about these missing values: `bn_fit()` accepts them
+(more in [Missing values] below). Do **not** drop the patients without
+protein data, and do not fill in the gaps beforehand.
+
+# A baseline to beat
+
+Before any neural network, fit the simplest reasonable model: a Cox model on
+the clinical variables alone. If the omics model cannot beat this, the omics
+are not adding anything that we can detect.
+
+Performance is measured by the *concordance index* (C-index): take two
+patients at random; the C-index is the probability that the one the model
+considers at higher risk has the event first. 0.5 is coin-tossing, 1 is
+perfect. It must be computed on patients the model was not fitted to,
+otherwise it flatters the model. *Cross-validation* arranges that: split the
+patients into five groups, and for each group in turn fit the model on the
+other four and predict the group left out.
+
+```{r baseline}
+set.seed(1)
+fold <- sample(rep(1:5, length.out = nrow(clinical)))
+baseline <- sapply(1:5, function(f) {
+  cox <- coxph(Surv(time, event) ~ age + sex, data = clinical[fold != f, ])
+  test <- clinical[fold == f, ]
+  concordance(Surv(time, event) ~ predict(cox, test), data = test, reverse = TRUE)$concordance
+})
+round(mean(baseline), 3)
+```
+
+# A first model
+
+The formula has the outcome on the left and the clinical covariates on the
+right, as in `coxph()`. The omics data and the graph are given separately.
+
+```{r fit}
+fit <- bn_fit(Surv(time, event) ~ age + sex, data = clinical, omics = omics, graph = g,
+              control = bn_control(seed = 1))
+```
+
+The message says that the missing protein values were noticed and how they
+are being handled. Printing the model summarises what was done:
+
+```{r print}
+fit
+```
+
+Reading the lines in turn:
+
+* **Omics**: the layers and how many features of each were used. The layer
+  `protein.missing` was added by the package: it holds one 0/1 flag per
+  protein, saying where the value is missing (see [Missing values]).
+* **Graph**: what remained of the graph after removing genes you did not
+  measure.
+* **Architecture**: the shape of the network; `?bn_arch` explains the three
+  settings. These are the defaults, which give the classic BINN.
+* **Covariates**: age and sex are added to the final weighted sum; they do
+  not go through the pathways.
+* **parameters; trained on ... samples**: the number of weights learned, and
+  how many patients were used to learn them. The rest were *held out for
+  validation*, which the next paragraph explains.
+* **Stopped after ...**: how long training ran.
+* **Seed**: the random seed, which makes the fit repeatable.
+
+## How training works, and how to tell whether it went well
+
+Training adjusts the weights a little at a time to make the predictions fit
+better. Each pass through the patients is called an *epoch*. Left to run, a
+network eventually starts fitting the noise in its training patients. To
+catch that, one patient in five is held out: the model never learns from
+them, and after each epoch we measure how badly it predicts them (the
+*validation loss*; lower is better). When that stops improving, training
+stops, and the weights from the best epoch are kept.
+
+```{r history, fig.cap = "Training history. The dashed line marks the epoch whose weights were kept."}
+plot(fit)
+```
+
+What to look for:
+
+* The validation curve should fall and then flatten. If it is still falling
+  at the last epoch, the model has not finished learning: raise `epochs` in
+  `bn_control()`.
+* If it falls and then climbs steeply, training went on past the best point;
+  that is what early stopping guards against, and nothing needs doing.
+* If either curve jumps around wildly, lower the learning rate `lr`.
+* For survival models the two curves are **not on the same scale** (the loss
+  depends on how many patients are compared), so the validation curve can
+  lie below the training curve. Only the shape of each matters.
+
+Here the first case applies: the printout says the weights were kept from
+the last epoch, and the validation curve is still falling. The model was
+stopped by the limit of 200 epochs, not because it had finished. We could
+raise `epochs`; a larger learning rate gets there faster. We keep these
+training settings in `ctrl` and use them from here on.
+
+```{r refit}
+ctrl <- bn_control(lr = 0.02, seed = 1)
+fit <- bn_fit(Surv(time, event) ~ age + sex, data = clinical, omics = omics, graph = g,
+              control = ctrl)
+c(epochs_run = nrow(fit$history), best_epoch = fit$best_epoch)
+```
+
+Now training stopped by itself, some epochs after the best one.
+
+# How well does it predict?
+
+The validation loss cannot answer this: it was used to decide when to stop,
+so it is too optimistic, and it is not in units anyone can interpret.
+`bn_cv()` does for the network what we did by hand for the baseline. For each
+of five groups of patients it fits the model on the other four groups
+(including all preparation of the data and the early stopping) and predicts
+the group left out.
+
+```{r cv}
+cv <- bn_cv(Surv(time, event) ~ age + sex, data = clinical, omics = omics, graph = g,
+            folds = 5, seed = 1, control = ctrl)
+cv
+cv$metrics
+```
+
+Compare the mean C-index with the baseline above. The interval is wide, as
+it should be with 300 patients: differences of a few hundredths between
+models are within the noise. `cv$predictions` holds the out-of-sample risk
+score of every patient, which you can use for further checks, such as
+Kaplan-Meier curves by risk group:
+
+```{r km, fig.cap = "Kaplan-Meier curves for patients above and below the median cross-validated risk score."}
+high <- cv$predictions$.pred_linear_pred > median(cv$predictions$.pred_linear_pred)
+plot(survfit(Surv(time, event) ~ high, data = cv$predictions), col = c("steelblue", "firebrick"),
+     xlab = "Years", ylab = "Event-free")
+legend("topright", c("lower predicted risk", "higher predicted risk"),
+       col = c("steelblue", "firebrick"), lty = 1, bty = "n")
+```
+
+# Choosing settings
+
+The network has settings that are not learned from the data and must be
+chosen: how strongly to guard against overfitting (`dropout`), whether each
+pathway is summarised by one number or several (`hidden_dim`), how missing
+values are handled (`missing`), and so on. `bn_tune()` fits the model once per
+row of a table of candidates and keeps the one with the lowest validation
+loss.
+
+Two rules keep this honest:
+
+* **Keep the table short.** With a few hundred patients, the validation loss
+  is noisy, and a long list of candidates mostly selects noise.
+* **Never report the performance of the winner on the data that picked it.**
+  Passing the table to `bn_cv()` repeats the choice inside each fold, on the
+  training patients only, so the result is still an honest estimate.
+
+```{r tune-cv}
+grid <- expand.grid(dropout = c(0.1, 0.3), missing = c("indicator", "impute"))
+grid
+cv_tuned <- bn_cv(Surv(time, event) ~ age + sex, data = clinical, omics = omics, graph = g,
+                  folds = 5, seed = 1, grid = grid, control = ctrl)
+cv_tuned
+cv_tuned$tuning[c("fold", "dropout", "missing", "validation_loss")]
+```
+
+If the folds disagree about which row is best, as they often do, the
+candidates are about equally good and the choice between them is not worth
+worrying about. Tuning is also not guaranteed to help: compare `cv_tuned`
+with `cv`.
+
+# Missing values
+
+Omics data are rarely complete: a protein falls below the detection limit, a
+sample fails quality control, or a whole assay was never run for some
+patients. The usual responses are to drop incomplete patients, which wastes
+data and can bias the result, or to fill the gaps with estimates, which
+treats guesses as measurements.
+
+binnr needs neither. Mark missing values as `NA` (a patient without a layer
+is a row of `NA`) and choose a method with `bn_control(missing = )`:
+
+* `"indicator"`, the default. Each protein that is ever missing gets a
+  companion 0/1 flag meaning "missing for this patient". The model learns
+  from the data what a missing value should count for, so if values are
+  missing for a reason (below a detection limit, say), it can use that.
+* `"mask"`. A missing value is left out. A pathway is computed from the
+  members that were measured, scaled up to make up for the ones that were
+  not. Nothing extra is learned.
+* `"impute"`. Each missing value is replaced by the average of that feature
+  among the training patients.
+
+No method wins everywhere. The flags cost extra weights, which can hurt when
+values are missing purely by chance in many features; masking and imputing
+ignore the information in *why* a value is missing. If the choice matters to
+you, let the data decide, as in the tuning grid above, or compare directly
+(remembering that differences of a few hundredths are within the noise):
+
+```{r missing-compare}
+by_method <- sapply(c("indicator", "mask", "impute"), function(m) {
+  cv_m <- bn_cv(Surv(time, event) ~ age + sex, data = clinical, omics = omics, graph = g,
+                folds = 5, seed = 1, control = bn_control(lr = 0.02, missing = m))
+  mean(cv_m$metrics$c_index)
+})
+round(by_method, 3)
+```
+
+The same method is applied automatically when predicting for new patients.
+Missing *outcomes* and *clinical covariates* are a different matter: those
+patients are dropped with a message, and handling them (for example by
+multiple imputation) is up to you.
+
+# The final model, and using it
+
+Cross-validation estimates performance; it does not leave you with one model.
+For that, fit once more on all patients with the settings you settled on.
+
+```{r final}
+final <- bn_fit(Surv(time, event) ~ age + sex, data = clinical, omics = omics, graph = g,
+                control = ctrl)
+saveRDS(final, file.path(tempdir(), "binn_model.rds"))   # the model does not contain your data
+```
+
+Predictions need the omics data and the covariates of the patients to
+predict, in the same form as for fitting.
+
+```{r predict}
+new <- 1:5      # pretend the first five patients are new
+new_omics <- lapply(omics, function(m) m[new, ])
+predict(final, new_omics, covariates = clinical[new, ])
+```
+
+`.pred_linear_pred` is the risk score: higher means higher risk, and only
+differences between patients mean anything. For probabilities of being
+event-free at given times:
+
+```{r predict-surv}
+p <- predict(final, new_omics, covariates = clinical[new, ], type = "survival",
+             eval_time = c(1, 3, 5))
+p$.pred[[1]]     # first patient
+```
+
+# What does the model rely on?
+
+`node_importance()` scores every gene and pathway by how much the predictions
+depend on it. In this made-up cohort the truth is known: `PW01` and `PW02`
+drive risk, and both belong to `GROUP1`.
+
+```{r importance}
+imp <- node_importance(final, omics, covariates = clinical)
+head(imp[imp$type == "pathway", c("node", "label", "level", "importance")], 6)
+```
+
+Be careful with such rankings. A neural network starts from random weights,
+and two fits that predict equally well can lean on different pathways.
+`bn_importance_stability()` refits the model with several seeds and reports
+how much each pathway's rank moves. Interpret only what stays put.
+
+```{r stability}
+st <- bn_importance_stability(final, Surv(time, event) ~ age + sex, data = clinical,
+                              omics = omics, graph = g, seeds = 1:5)
+head(st, 6)
+```
+
+A small `sd_rank` next to a high `mean_rank` is what you are looking for.
+Remember also that a high score says the *model* uses the pathway. It is not
+evidence that the pathway causes the outcome.
+
+Each pathway also has a value for every patient, which can be used like any
+other derived variable (in a heatmap, or a test between groups):
+
+```{r activations}
+act <- node_activations(final, omics, type = "pathway")
+dim(act)
+round(act[1:3, 1:5], 2)
+```
+
+These values are defined only up to sign: a pathway whose value goes down as
+risk goes up is as useful to the model as one that goes up.
+
+# Does the pathway knowledge itself help?
+
+A fair question about any BINN is whether the *particular* pathways matter,
+or whether any network this sparse would do as well. Because the graph is
+just data, the test is one line: shuffle which genes belong to which pathway
+(keeping how many pathways each gene has and how many genes each pathway has)
+and compare the cross-validated performance.
+
+```{r null}
+g_null <- bn_rewire(bn_prune(g, genes = unique(unlist(lapply(omics, colnames)))), seed = 1)
+cv_null <- bn_cv(Surv(time, event) ~ age + sex, data = clinical, omics = omics, graph = g_null,
+                 folds = 5, seed = 1, control = ctrl)
+c(real_graph = mean(cv$metrics$c_index), shuffled_graph = mean(cv_null$metrics$c_index))
+```
+
+If the shuffled graph does about as well as the real one, which is common,
+then what helps prediction is that the network is sparse, not which gene sits
+in which pathway. That does not make the model worse at predicting, but it
+does mean its pathway names should not be over-read. One shuffled graph
+proves little either way; repeat with several seeds, and see `?bn_rewire` for
+what such comparisons can and cannot show.
+
+# What to report
+
+So that someone else could repeat the analysis, state:
+
+* the binnr version (`packageVersion("binnr")`) and the seed(s) used;
+* the pathway database and its **release** (printed with the graph and with
+  the fitted model), and how genes were identified;
+* how many features of each layer were used (the model printout);
+* how much was missing in each layer and the `missing` method;
+* the settings of `bn_arch()` and `bn_control()`, the table of candidates if
+  you tuned, and what was chosen (`$tuning`);
+* performance from `bn_cv()` or a separate test set, with its interval, next
+  to the same figure for a simple baseline, **not** the validation loss and
+  not performance on the patients the model was fitted to;
+* for any pathway you interpret, its stability across seeds.
+
+```{r report}
+packageVersion("binnr")
+final$seed
+final$prop_missing
+```
+
+# Glossary
+
+**Activation.** The value a gene or pathway takes for one patient.
+
+**BINN.** Biologically informed neural network: a neural network whose
+connections follow a pathway database.
+
+**C-index (concordance index).** The probability that, of two patients, the
+one with the higher predicted risk has the event first. 0.5 is chance.
+
+**Cross-validation.** Estimating performance by repeatedly fitting on part of
+the patients and predicting the rest.
+
+**Dropout.** During training, switching nodes off at random so that the model
+cannot depend on any single one; a guard against overfitting.
+
+**Early stopping.** Ending training when predictions for the held-out
+patients stop improving.
+
+**Epoch.** One pass through the training patients.
+
+**Fold.** One of the groups the patients are split into for
+cross-validation.
+
+**Loss.** A number measuring how badly the predictions fit the outcome; the
+quantity training reduces. For survival: the negative log partial likelihood
+of the Cox model.
+
+**Overfitting.** Fitting the noise of the training patients, so that
+predictions for new patients get worse.
+
+**Readout.** The pathways from which the final prediction is computed.
+
+**Seed.** A number that fixes the random choices (starting weights, which
+patients are held out), making a fit repeatable.
+
+**Validation set.** Patients held out from training to decide when to stop
+and which settings to prefer.
+
+```{r session}
+sessionInfo()
+```

@@ -30,64 +30,146 @@ bn_fit(x, ...)
 )
 }
 \arguments{
-\item{x}{A formula, a numeric matrix / data frame of omics features
-(samples in rows, genes in columns), or a named list of such matrices
-(one per omics layer).}
+\item{x}{A formula (formula method), or the omics data (default method):
+a numeric matrix or data frame with samples in rows and genes in columns,
+or a named list of such matrices, one per omics layer.}
 
-\item{...}{Passed between methods.}
+\item{...}{Must be empty.}
 
-\item{y}{Outcome for the default method: factor, numeric or \code{Surv}.}
+\item{y}{The outcome (default method): a factor, a numeric vector or a
+\code{Surv} object.}
 
-\item{graph}{A \link{bn_graph} (e.g. from \code{\link[=pathway_graph]{pathway_graph()}} or
-\code{\link[=reactome_graph]{reactome_graph()}}). It is pruned to the observed genes.}
+\item{graph}{The pathway graph, a \link{bn_graph}. Genes that were not measured
+are removed from it automatically.}
 
-\item{covariates}{Optional data frame of non-omics covariates (default
-method).}
+\item{covariates}{Optional data frame of clinical covariates (default
+method), one row per sample.}
 
-\item{arch}{Architecture, see \code{\link[=bn_arch]{bn_arch()}}.}
+\item{arch}{The shape of the network; see \code{\link[=bn_arch]{bn_arch()}}.}
 
-\item{control}{Training options, see \code{\link[=bn_control]{bn_control()}}.}
+\item{control}{How it is trained, and what happens to missing values; see
+\code{\link[=bn_control]{bn_control()}}.}
 
-\item{data}{A data frame (or \code{MultiAssayExperiment}) containing the
-variables in the formula.}
+\item{data}{A data frame (or \code{MultiAssayExperiment}) holding the outcome
+and covariates named in the formula.}
 
-\item{omics}{Omics matrix or named list of matrices (formula method).}
+\item{omics}{The omics data (formula method), in the same form as \code{x}.}
 
-\item{assays}{For \code{MultiAssayExperiment} data: which experiments to use.}
+\item{assays}{When \code{data} is a \code{MultiAssayExperiment}: which of its
+experiments to use.}
 }
 \value{
-An object of class \code{bn_model}, with methods for \code{\link[=predict]{predict()}},
-\code{\link[=print]{print()}}, \code{\link[=summary]{summary()}}, \link[=tidy.bn_model]{tidy()}, \link[=glance.bn_model]{glance()},
-\link[=autoplot.bn_model]{autoplot()} and \code{\link[=node_importance]{node_importance()}}.
-Fitted parameters are stored as plain R arrays, so models can be saved
-with \code{\link[=saveRDS]{saveRDS()}}.
+A fitted model of class \code{bn_model}. Useful elements include
+\code{history} (the loss after every epoch), \code{seed} (the seed used),
+\code{validation_rows} (which samples were held out for early stopping),
+\code{prop_missing} (the share of missing values per omics layer) and
+\code{graph_source} (where the graph came from, if known). The model does not
+store your data, and can be saved with \code{\link[=saveRDS]{saveRDS()}}.
 }
 \description{
-Fits a message-passing neural network whose computational graph is a
-pathway knowledge graph. Omics features (e.g. RNA expression, copy number,
-mutations) are mapped to genes, genes to pathways and pathways to parent
-pathways; predictions are made from pathway embeddings, optionally
-together with clinical covariates (late fusion).
+Fits a model that predicts an outcome (a class, a number or a survival
+time) from omics measurements, using a pathway graph to decide which
+measurements are combined with which.
 }
-\details{
-The type of model is determined by the outcome:
-\itemize{
-\item a \strong{factor} (or character/logical) gives classification with a softmax
-head and cross-entropy loss;
-\item a \strong{numeric} vector gives regression (squared error);
-\item a \code{\link[survival:Surv]{survival::Surv()}} object gives a Cox proportional hazards model
-trained by maximising the partial likelihood.
+\section{What the model is}{
+
+An ordinary neural network connects every input to every hidden unit, so
+its hidden units have no meaning. A biologically informed neural network
+(BINN) has one unit per gene and per pathway and only the connections that
+the pathway graph allows: a measurement feeds its gene, a gene feeds the
+pathways it belongs to, and a pathway feeds the larger pathways that
+contain it. The prediction is a weighted sum of the top-level pathways,
+plus any clinical covariates. Every unit can therefore be named, and
+\code{\link[=node_importance]{node_importance()}} can say which genes and pathways a prediction leans
+on. \code{\link[=bn_arch]{bn_arch()}} explains the computation and the settings that vary it.
 }
 
-The \strong{formula method} is the most convenient interface: the left-hand side
-is the outcome, the right-hand side lists clinical covariates (\code{~ 1} for
-none), \code{data} holds these variables and \code{omics} the omics layers, with rows
-in the same order. Rows with missing values are dropped with a message. If
-\code{data} is a \code{MultiAssayExperiment}, omics layers and \code{colData} are
-extracted automatically (see \code{\link[=mae_to_omics]{mae_to_omics()}}).
+\section{What you need}{
+
+\itemize{
+\item \strong{Omics data}: one numeric matrix per omics layer, with one row per
+sample and one column per gene, the columns named by gene identifier.
+Give a single matrix, or a named list such as
+\code{list(rna = rna_matrix, protein = protein_matrix)}. All matrices must
+have the same samples in the same order. Missing values are allowed (see
+below).
+\item \strong{A pathway graph} (a \link{bn_graph}) using the same gene identifiers as
+the column names: \code{\link[=reactome_graph]{reactome_graph()}} downloads Reactome, and
+\code{\link[=pathway_graph]{pathway_graph()}} builds one from any gene sets. Features whose gene is
+not in the graph cannot be used and are dropped, with a message saying
+how many were kept.
+\item \strong{An outcome}, which decides the kind of model:
+\itemize{
+\item a factor (or text, or \code{TRUE}/\code{FALSE}): classification;
+\item a number: regression;
+\item a \code{\link[survival:Surv]{survival::Surv()}} object (follow-up time and event indicator): a
+Cox proportional hazards model for right-censored survival times.
 }
+\item Optionally, \strong{clinical covariates} such as age or sex. They do not pass
+through the pathway graph: they are added to the final weighted sum
+alongside the pathways (sometimes called late fusion).
+}
+}
+
+\section{Two ways to call it}{
+
+The \strong{formula method} is the usual one. Write the outcome on the left of
+\code{~} and the clinical covariates on the right (\code{~ 1} for none); \code{data} is a
+data frame holding those variables and \code{omics} the omics matrices:
+
+\if{html}{\out{<div class="sourceCode">}}\preformatted{bn_fit(Surv(time, event) ~ age + sex, data = clinical, omics = omics, graph = g)
+}\if{html}{\out{</div>}}
+
+Rows of \code{data} and of the omics matrices are matched \strong{by position}, so
+they must list the same samples in the same order; if both have row names,
+these are checked. Samples with a missing outcome or covariate are dropped
+with a message. \code{data} may also be a \code{MultiAssayExperiment}, from which the
+omics layers and clinical data are taken (see \code{\link[=mae_to_omics]{mae_to_omics()}}).
+
+The \strong{default method} takes the pieces separately:
+\code{bn_fit(x = omics, y = outcome, graph = g, covariates = clinical[c("age", "sex")])}.
+}
+
+\section{Missing omics values}{
+
+\code{NA}s in the omics matrices are allowed, including a sample that lacks a
+whole layer (a row of \code{NA}). By default no value is estimated for them;
+\code{missing} in \code{\link[=bn_control]{bn_control()}} explains what is done and the alternatives.
+Two cases cannot be used: a feature with no observed value is dropped with
+a message, and a sample with no observed omics value at all is dropped by
+the formula method and is an error in the default method.
+}
+
+\section{After fitting}{
+
+Print the model for a summary and \code{plot()} it to see how training went.
+\link[=predict.bn_model]{predict()} makes predictions for new samples,
+\code{\link[=node_importance]{node_importance()}} ranks genes and pathways, and \code{\link[=node_activations]{node_activations()}}
+returns a score per pathway and sample. A fit on all your samples cannot
+tell you how well the model predicts; use \code{\link[=bn_cv]{bn_cv()}} for that, and
+\code{\link[=bn_tune]{bn_tune()}} to choose between settings. \code{vignette("survival-workflow")}
+walks through a complete analysis.
+}
+
 \examples{
+\dontshow{if (torch::torch_is_installed() && requireNamespace("survival", quietly = TRUE)) withAutoprint(\{ # examplesIf}
+# A made-up cohort: two omics layers (one with missing values), clinical
+# data and a small pathway graph
+sim <- bn_simulate(n = 150, seed = 1)
+
+# Survival from both layers, adjusting for age and sex
+fit <- bn_fit(survival::Surv(time, event) ~ age + sex, data = sim$clinical,
+              omics = sim$omics, graph = sim$graph,
+              control = bn_control(epochs = 30, seed = 1))
+fit
+head(predict(fit, sim$omics, covariates = sim$clinical))
+
+# The same pieces given separately, for a two-class outcome
+fit2 <- bn_fit(sim$omics$rna, sim$clinical$group, graph = sim$graph,
+               control = bn_control(epochs = 30, seed = 1))
+\dontshow{\}) # examplesIf}
 \dontshow{if (binnr::tcga_cached("BRCA") && torch::torch_is_installed()) withAutoprint(\{ # examplesIf}
+# Real data: TCGA breast cancer (downloaded once by tcga_cohort())
 brca <- tcga_cohort("BRCA")
 g <- pathway_graph(reactome_tcga$gene_sets, reactome_tcga$hierarchy,
                    labels = reactome_tcga$pathways)
@@ -110,6 +192,6 @@ fit_os
 \dontshow{\}) # examplesIf}
 }
 \seealso{
-\code{\link[=bn_arch]{bn_arch()}}, \code{\link[=bn_control]{bn_control()}}, \code{\link[=predict.bn_model]{predict.bn_model()}},
-\code{\link[=node_importance]{node_importance()}}
+\code{\link[=bn_arch]{bn_arch()}}, \code{\link[=bn_control]{bn_control()}}, \code{\link[=predict.bn_model]{predict.bn_model()}}, \code{\link[=bn_tune]{bn_tune()}},
+\code{\link[=bn_cv]{bn_cv()}}, \code{\link[=node_importance]{node_importance()}}
 }

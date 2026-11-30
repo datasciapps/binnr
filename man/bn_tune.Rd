@@ -2,63 +2,63 @@
 % Please edit documentation in R/tune.R
 \name{bn_tune}
 \alias{bn_tune}
-\title{Choose an architecture and graph depth by validation loss}
+\title{Choose settings by validation loss}
 \usage{
-bn_tune(
-  x,
-  y,
-  graph,
-  grid,
-  covariates = NULL,
-  arch = bn_arch(),
-  control = bn_control(),
-  verbose = FALSE
-)
+bn_tune(x, ..., grid, verbose = FALSE)
 }
 \arguments{
-\item{x, y, covariates}{As for the default method of \code{\link[=bn_fit]{bn_fit()}}.}
+\item{x, ...}{The data and graph, exactly as you would pass them to
+\code{\link[=bn_fit]{bn_fit()}}: either \code{bn_tune(outcome ~ covariates, data = , omics = , graph = , grid = )} or \code{bn_tune(x, y, graph = , covariates = , grid = )}.
+\code{arch} and \code{control} give the settings that the grid does not vary.}
 
-\item{graph}{A \link{bn_graph} (e.g. from \code{\link[=pathway_graph]{pathway_graph()}} or
-\code{\link[=reactome_graph]{reactome_graph()}}). It is pruned to the observed genes.}
+\item{grid}{A data frame with one row per candidate, for example from
+\code{\link[base:expand.grid]{base::expand.grid()}}. Each column is a setting to vary:
+\itemize{
+\item any argument of \code{\link[=bn_arch]{bn_arch()}} (\code{preset}, \code{hidden_dim}, \code{weights},
+\code{readout}, \code{activation}, \code{dropout}, \code{gene_layer});
+\item \code{lr}, \code{weight_decay}, \code{l1} or \code{missing} from \code{\link[=bn_control]{bn_control()}};
+\item \code{max_level}, the number of pathway levels kept from the knowledge graph
+(see \code{\link[=bn_prune]{bn_prune()}}; \code{Inf} keeps them all).
+}}
 
-\item{grid}{A data frame with one row per configuration, e.g. from
-\code{\link[=expand.grid]{expand.grid()}}. Columns are matched by name to arguments of \code{\link[=bn_arch]{bn_arch()}},
-to \code{lr}, \code{weight_decay}, \code{l1} of \code{\link[=bn_control]{bn_control()}}, and to \code{max_level}.
-Missing columns take their values from \code{arch} and \code{control}.}
-
-\item{arch}{Architecture, see \code{\link[=bn_arch]{bn_arch()}}.}
-
-\item{control}{Training options, see \code{\link[=bn_control]{bn_control()}}.}
-
-\item{verbose}{Print the validation loss of each configuration.}
+\item{verbose}{Print the validation loss of each row as it is fitted.}
 }
 \value{
-The best \code{bn_model}, with an extra element \code{tuning}: a tibble of the
-grid with the validation loss, training epochs and seconds of each fit.
+The best \code{bn_model}, with an extra element \code{tuning}: the grid with
+the validation loss, the number of epochs trained and the seconds taken
+for each row, and a column \code{selected} marking the row that was kept.
 }
 \description{
-Fits \code{\link[=bn_fit]{bn_fit()}} once per row of a small grid and keeps the fit with the
-lowest validation loss (the loss used for early stopping, computed on the
-\code{validation} fraction held out from the training data; see
-\code{\link[=bn_control]{bn_control()}}). Nothing outside the training data is used, so the result
-can be evaluated on a separate test set or inside cross-validation without
-leakage.
+Fits \code{\link[=bn_fit]{bn_fit()}} once for every row of a table of candidate settings (the
+\code{grid}) and returns the fit with the lowest validation loss.
 }
 \details{
-The grid can vary anything \code{\link[=bn_arch]{bn_arch()}} accepts (\code{hidden_dim}, \code{weights},
-\code{readout}, \code{dropout}, ...), the training options \code{lr}, \code{weight_decay} and
-\code{l1}, and \code{max_level}, the number of pathway levels kept from the knowledge
-graph (see \code{\link[=bn_prune]{bn_prune()}}). Feedforward BINNs such as P-NET fix this depth
-(five levels); binnr uses the whole hierarchy by default (\code{Inf}).
+\strong{What "validation loss" means here.} \code{\link[=bn_fit]{bn_fit()}} sets aside a fraction of
+the samples it is given (\code{validation} in \code{\link[=bn_control]{bn_control()}}, 20\% by default),
+trains on the rest, and measures the loss on the samples set aside.
+\code{bn_tune()} uses the same set-aside samples for every row of the grid, so
+the rows are compared like for like, and picks the row with the smallest
+loss.
+
+\strong{The validation loss is not a performance estimate.} It was used to
+choose when to stop training and which row to keep, so it is too
+optimistic. To say how well the chosen model predicts, use data that
+\code{bn_tune()} never saw: a separate test set, or \code{\link[=bn_cv]{bn_cv()}}, which repeats the
+tuning inside each cross-validation fold.
+
+With few samples (or few events, for survival outcomes) the validation loss
+is noisy and a long grid will mostly pick up noise. Keep the grid short: a
+handful of rows that differ in ways you care about.
 }
 \examples{
-\dontshow{if (binnr::tcga_cached("BRCA") && torch::torch_is_installed()) withAutoprint(\{ # examplesIf}
-brca <- tcga_cohort("BRCA")
-g <- pathway_graph(reactome_tcga$gene_sets, reactome_tcga$hierarchy)
-i <- which(!is.na(brca$clinical$pam50))[1:200]
-fit <- bn_tune(brca$omics$rna[i, ], brca$clinical$pam50[i], graph = g,
-               grid = expand.grid(hidden_dim = c(1, 4), max_level = c(5, Inf)),
-               control = bn_control(epochs = 3, seed = 1))
+\dontshow{if (torch::torch_is_installed()) withAutoprint(\{ # examplesIf}
+sim <- bn_simulate(n = 150, seed = 1)
+fit <- bn_tune(sim$omics$rna, sim$clinical$score, graph = sim$graph,
+               grid = expand.grid(hidden_dim = c(1, 2), dropout = c(0, 0.2)),
+               control = bn_control(epochs = 20, seed = 1))
 fit$tuning
 \dontshow{\}) # examplesIf}
+}
+\seealso{
+\code{\link[=bn_cv]{bn_cv()}} for an honest estimate of predictive performance.
 }

@@ -2,36 +2,46 @@
 % Please edit documentation in R/importance.R
 \name{bn_importance_stability}
 \alias{bn_importance_stability}
-\title{Stability of node importance across random seeds}
+\title{Do the important pathways stay important when the model is refitted?}
 \usage{
-bn_importance_stability(
-  object,
-  x,
-  y,
-  graph,
-  covariates = NULL,
-  seeds = 1:5,
-  type = "pathway"
-)
+bn_importance_stability(object, ..., seeds = 1:5, type = "pathway")
 }
 \arguments{
-\item{object}{A \code{bn_model}, whose original data are re-supplied.}
+\item{object}{A fitted model from \code{\link[=bn_fit]{bn_fit()}}; its \code{arch} and \code{control}
+settings are reused.}
 
-\item{x, y, covariates}{The data used to fit \code{object} (default-method
-arguments of \code{\link[=bn_fit]{bn_fit()}}).}
+\item{...}{The data and graph the model was fitted to, exactly as they
+were passed to \code{\link[=bn_fit]{bn_fit()}}: either \verb{formula, data = , omics = , graph = }
+or \verb{x, y, graph = , covariates = }.}
 
-\item{graph}{The knowledge graph.}
+\item{seeds}{One integer seed per refit.}
 
-\item{seeds}{Integer seeds.}
-
-\item{type}{Node type to summarise (default \code{"pathway"}).}
+\item{type}{Node type to summarise: \code{"pathway"} (default), \code{"gene"} or
+\code{"input"}.}
 }
 \value{
-A tibble with one row per node: mean and standard deviation of
-importance and mean rank across seeds, plus the per-seed scores in
-attribute \code{"scores"}.
+A tibble with one row per node, sorted by mean rank (1 = most
+important): the mean and standard deviation of its importance and of its
+rank across the refits. The scores of every refit are in the attribute
+\code{"scores"}.
 }
 \description{
-Refits a model with several seeds and computes \code{\link[=node_importance]{node_importance()}} for
-each, to assess how reproducible pathway-level explanations are.
+A neural network starts from random weights, and two fits of the same
+model to the same data can predict equally well while leaning on
+different pathways. This function refits the model several times, each
+with a different seed (so with different starting weights and different
+samples held out for early stopping), computes \code{\link[=node_importance]{node_importance()}} each
+time on the data supplied, and summarises how much the scores and ranks
+vary. Pathways whose rank is high and steady are the ones worth
+interpreting.
+}
+\examples{
+\dontshow{if (torch::torch_is_installed()) withAutoprint(\{ # examplesIf}
+sim <- bn_simulate(n = 150, seed = 1)
+fit <- bn_fit(score ~ age, data = sim$clinical, omics = sim$omics, graph = sim$graph,
+              control = bn_control(epochs = 30, seed = 1))
+# PW01 and PW02 drive the outcome in the simulation
+bn_importance_stability(fit, score ~ age, data = sim$clinical, omics = sim$omics,
+                        graph = sim$graph, seeds = 1:3)
+\dontshow{\}) # examplesIf}
 }

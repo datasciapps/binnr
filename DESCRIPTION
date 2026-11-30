@@ -1,6 +1,6 @@
 Package: binnr
 Title: Biologically Informed Neural Networks as Graph Neural Networks
-Version: 0.1.0
+Version: 0.1.0.9000
 Authors@R: c(
     person("David", "Selby", , "david_antony.selby@dfki.de", role = c("aut", "cre"),
            comment = c(ORCID = "0000-0001-8026-5663",
@@ -18,10 +18,12 @@ Description: Fits biologically informed neural networks (BINNs) whose
     graph using 'torch', so that classic masked feedforward BINNs are a special
     case, and constraints such as scalar pathway nodes, fixed depth, dummy
     padding nodes and edge-specific weights can be relaxed. Supports
-    multi-omics inputs, clinical covariates and classification, regression and
-    Cox survival outcomes.
+    multi-omics inputs, clinical covariates, missing values and missing omics
+    layers without imputation, and classification, regression and Cox survival
+    outcomes, with helpers for tuning and cross-validation.
 License: MIT + file LICENSE
 Encoding: UTF-8
+Language: en-GB
 Roxygen: list(markdown = TRUE)
 Depends: R (>= 4.1)
 LazyData: true

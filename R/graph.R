@@ -129,6 +129,8 @@ print.bn_graph <- function(x, ...) {
   cat_line("<bn_graph> {n_gene} gene{?s}, {n_path} pathway{?s}, {n_edge} edge{?s}")
   cat_line("Depth {max(n$level)}; {n_root} root pathway{?s}",
            if (n_dummy > 0) "; {n_dummy} dummy (padding) node{?s}" else "")
+  src <- attr(x, "source")
+  if (!is.null(src)) cat_line("Source: {format_source(src)}")
   invisible(x)
 }
 
@@ -362,7 +364,14 @@ bn_prune <- function(graph, genes = NULL, min_genes = 1, max_level = Inf) {
   # drop genes left without any pathway
   g <- igraph::delete_vertices(g, igraph::V(g)$name[igraph::degree(g, mode = "out") == 0 &
                                                      igraph::V(g)$type == "gene"])
-  bn_graph(g)
+  keep_source(bn_graph(g), graph)
+}
+
+# Where a graph came from (see reactome_graph()), carried over to graphs
+# derived from it
+keep_source <- function(new, old) {
+  attr(new, "source") <- attr(old, "source")
+  new
 }
 
 #' Download a Reactome knowledge graph
@@ -385,7 +394,21 @@ bn_prune <- function(graph, genes = NULL, min_genes = 1, max_level = Inf) {
 #' @param refresh Re-download even if cached files exist.
 #' @param ... Passed to [pathway_graph()], e.g. `min_genes`, `max_genes`,
 #'   `redundant`.
-#' @return A [bn_graph] with pathway names as node labels.
+#' @return A [bn_graph] with pathway names as node labels. Its attribute
+#'   `"source"` records the Reactome release, the download date and a checksum
+#'   of each file; it is printed with the graph, kept by [bn_prune()],
+#'   [bn_rewire()], [bn_pad()] and [bn_drop_edges()], and stored in models
+#'   fitted on the graph.
+#' @section Reproducibility:
+#' Reactome publishes a new release about four times a year and serves only
+#' the current one at the address this function downloads from. Files are
+#' downloaded once and then reused from the cache, so two people (or one
+#' person on two computers) can end up with different releases without
+#' noticing. To make an analysis repeatable, report the release shown when
+#' the graph is printed, and keep the graph itself with the analysis:
+#' `saveRDS(g, "reactome_graph.rds")`, then `g <- readRDS(...)` instead of
+#' calling `reactome_graph()` again. Files cached by binnr 0.1.0 have no
+#' recorded release; use `refresh = TRUE` once.
 #' @examplesIf interactive()
 #' g <- reactome_graph(min_genes = 5)
 #' g
@@ -394,8 +417,18 @@ bn_prune <- function(graph, genes = NULL, min_genes = 1, max_level = Inf) {
 reactome_graph <- function(species = "HSA", identifiers = c("symbol", "uniprot"),
                            cache_dir = binnr_cache_dir(), refresh = FALSE, ...) {
   identifiers <- rlang::arg_match(identifiers)
+  if (identifiers == "symbol" && species != "HSA") {
+    cli::cli_abort(c(
+      "Reactome's gene-symbol file covers human ({.val HSA}) only.",
+      i = "Use {.code identifiers = \"uniprot\"} for other species."
+    ))
+  }
   base <- "https://reactome.org/download/current/"
   prefix <- paste0("R-", species, "-")
+  files <- c("ReactomePathwaysRelation.txt", "ReactomePathways.txt",
+             if (identifiers == "symbol") "ReactomePathways.gmt.zip" else "UniProt2Reactome.txt")
+  paths <- file.path(cache_dir, "reactome", files)
+  fresh <- refresh | !file.exists(paths)
   rel_path <- cached_download(paste0(base, "ReactomePathwaysRelation.txt"),
                               "reactome/ReactomePathwaysRelation.txt", cache_dir, refresh)
   names_path <- cached_download(paste0(base, "ReactomePathways.txt"),
@@ -421,7 +454,43 @@ reactome_graph <- function(species = "HSA", identifiers = c("symbol", "uniprot")
   nm <- utils::read.delim(names_path, header = FALSE, quote = "",
                           col.names = c("pathway", "name", "species"))
   nm <- nm[startsWith(nm$pathway, prefix), c("pathway", "name")]
-  pathway_graph(gene_sets, rel, labels = nm, ...)
+  out <- pathway_graph(gene_sets, rel, labels = nm, ...)
+  attr(out, "source") <- reactome_source(paths, fresh, species, identifiers)
+  out
+}
+
+# Record which Reactome release the cached files are. Reactome serves only its
+# current release under a fixed address, so the release number is asked for
+# when a file is downloaded and kept in a small note beside the file.
+reactome_source <- function(paths, fresh, species, identifiers) {
+  notes <- paste0(paths, ".release")
+  if (any(fresh)) {
+    release <- tryCatch(
+      suppressWarnings(readLines("https://reactome.org/ContentService/data/database/version", n = 1L, warn = FALSE)),
+      error = function(e) NA_character_
+    )
+    for (f in notes[fresh]) writeLines(c(release, format(Sys.Date())), f)
+  }
+  info <- lapply(notes, function(f) if (file.exists(f)) readLines(f) else c(NA_character_, NA_character_))
+  releases <- unique(vapply(info, `[`, "", 1L))
+  if (length(releases) > 1L) {
+    cli::cli_warn(c(
+      "The cached Reactome files come from different releases ({.val {releases}}).",
+      i = "Download them again together with {.code reactome_graph(refresh = TRUE)}."
+    ))
+  }
+  list(
+    database = "Reactome", release = paste(releases, collapse = "/"),
+    downloaded = paste(unique(vapply(info, `[`, "", 2L)), collapse = "/"),
+    species = species, identifiers = identifiers,
+    md5 = stats::setNames(unname(tools::md5sum(paths)), basename(paths))
+  )
+}
+
+format_source <- function(src) {
+  release <- if (is.na(src$release) || src$release == "NA") "release not recorded" else paste("release", src$release)
+  paste0(src$database, " ", release, " (", src$species, ", ", src$identifiers,
+         "; downloaded ", src$downloaded, ")")
 }
 
 cat_line <- function(..., .envir = parent.frame()) {

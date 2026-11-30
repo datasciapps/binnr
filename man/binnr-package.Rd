@@ -6,7 +6,7 @@
 \alias{binnr-package}
 \title{binnr: Biologically Informed Neural Networks as Graph Neural Networks}
 \description{
-Fits biologically informed neural networks (BINNs) whose architecture follows a pathway knowledge graph such as Reactome. Models are implemented as message-passing graph neural networks on a directed acyclic graph using 'torch', so that classic masked feedforward BINNs are a special case, and constraints such as scalar pathway nodes, fixed depth, dummy padding nodes and edge-specific weights can be relaxed. Supports multi-omics inputs, clinical covariates and classification, regression and Cox survival outcomes.
+Fits biologically informed neural networks (BINNs) whose architecture follows a pathway knowledge graph such as Reactome. Models are implemented as message-passing graph neural networks on a directed acyclic graph using 'torch', so that classic masked feedforward BINNs are a special case, and constraints such as scalar pathway nodes, fixed depth, dummy padding nodes and edge-specific weights can be relaxed. Supports multi-omics inputs, clinical covariates, missing values and missing omics layers without imputation, and classification, regression and Cox survival outcomes, with helpers for tuning and cross-validation.
 }
 \seealso{
 Useful links:

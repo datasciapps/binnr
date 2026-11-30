@@ -63,6 +63,12 @@ library(binnr)
 library(survival)
 ```
 
+New to the package? `vignette("survival-workflow")` is the place to start: it
+explains each step from first principles on a small made-up cohort, and
+shows a complete analysis (tuning, an honest performance estimate, missing
+values, what to report). This vignette is a tour of the features on real
+TCGA data.
+
 # Example data
 
 The examples use a multi-omics subset of TCGA breast cancer built by
@@ -113,7 +119,7 @@ bn_edges(g)
 
 ## The cost of strata
 
-Reactome is a *ragged* hierarchy: `r summary(g)$skip_edges` of its edges skip one
+Reactome is a *ragged* hierarchy: `r if (run && has_data) summary(g)$skip_edges else "many"` of its edges skip one
 or more levels, and the root pathways sit at different depths. A feedforward
 BINN updates the network one *stratum* (layer) at a time, so it must pad every
 such path with copy nodes until the graph is strictly stratified. `bn_pad()`
@@ -124,7 +130,7 @@ padded <- bn_pad(g)
 rbind(original = summary(g), padded = summary(padded))
 ```
 
-Padding adds `r summary(padded)$n_dummy` artificial nodes with no biological
+Padding adds `r if (run && has_data) summary(padded)$n_dummy else "many"` artificial nodes with no biological
 meaning. binnr never needs them: its *topological* schedule updates each node
 once, after its children, so a gene linked directly to a high-level pathway
 simply sends its message there. (You can still fit the padded graph to
@@ -135,7 +141,11 @@ reproduce a stratified BINN exactly; the benchmark vignette does.)
 The formula interface takes the outcome on the left-hand side and clinical
 covariates on the right (`~ 1` for none). `data` holds those variables, and
 `omics` is a named list of matrices whose rows correspond to the rows of `data`.
-Samples with missing values are dropped with a message, as in `lm()`.
+Samples with a missing outcome or covariate are dropped with a message.
+Missing omics values (`NA`) are allowed and nothing is imputed by default: a
+missing value, or a whole omics layer that a patient lacks, is left out of the
+network for that patient. `?bn_control` (argument `missing`) says exactly what
+is computed and how to ask for mean imputation or an error instead.
 
 ```{r split}
 set.seed(42)
@@ -183,8 +193,9 @@ ggplot2::autoplot(fit)
 ## Which pathways matter?
 
 `node_importance()` scores every node (input features, genes and pathways) by
-the mean absolute gradient × activation, a first-order attribution related to
-the DeepLIFT and SHAP scores used by P-NET and BINN:
+the mean absolute gradient × activation: a node matters if it is both active
+and influential. It is a simpler relative of the DeepLIFT and SHAP scores used
+by P-NET and BINN, not the same as either:
 
 ```{r importance}
 imp <- node_importance(fit, rows(test_ok))
@@ -443,14 +454,15 @@ fit_mae
 ```
 
 For TCGA data, `curatedTCGAData::curatedTCGAData()` returns such objects
-directly. See `data-raw/tcga.R` in the package sources for how `brca` was
+directly. See `R/tcga.R` in the package sources for how `brca` was
 built.
 
 # Current limitations
 
 This is an alpha release. Not yet supported:
 
-* missing values or missing omics layers (drop or impute them first);
+* missing outcomes or clinical covariates (those samples are dropped; missing
+  *omics* values are supported, see `?bn_control`);
 * pathway expansion or learning new edges;
 * mid-level fusion of clinical data.
 

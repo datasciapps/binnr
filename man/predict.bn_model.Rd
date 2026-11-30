@@ -2,7 +2,7 @@
 % Please edit documentation in R/predict.R
 \name{predict.bn_model}
 \alias{predict.bn_model}
-\title{Predictions from a fitted BINN}
+\title{Predict for new samples}
 \usage{
 \method{predict}{bn_model}(
   object,
@@ -14,38 +14,88 @@
 )
 }
 \arguments{
-\item{object}{A \code{bn_model} from \code{\link[=bn_fit]{bn_fit()}}.}
+\item{object}{A fitted model from \code{\link[=bn_fit]{bn_fit()}}, \code{\link[=bn_tune]{bn_tune()}}.}
 
-\item{new_data}{Omics data for new samples, in the same form as used for
-fitting (matrix or named list of matrices with the same feature names).
-Defaults to none, which is an error: training data are not stored in the
-model.}
+\item{new_data}{Omics data for the samples to predict, in the same form as
+used for fitting: a matrix, or a named list of matrices with the same
+layer names, and columns for the same genes. It is required, because
+models do not store the data they were fitted to. Missing values (\code{NA})
+are allowed if the model was fitted with a \code{missing} method other than
+\code{"fail"}.}
 
-\item{covariates}{For models with covariates: a data frame containing the
-covariates (for formula fits, the right-hand-side variables).}
+\item{covariates}{For models with clinical covariates: a data frame
+containing them, one row per sample in the same order as \code{new_data}.}
 
-\item{type}{Type of prediction:
+\item{type}{What to predict:
 \itemize{
-\item classification: \code{"class"} (default) or \code{"prob"};
-\item regression: \code{"numeric"};
-\item survival: \code{"linear_pred"} (default; the log relative hazard),
-\code{"risk"} (relative hazard) or \code{"survival"} (survival probabilities at
-\code{eval_time}, from the Breslow baseline hazard, as a list-column).
+\item classification: \code{"class"} (default; the most probable class) or
+\code{"prob"} (the probability of each class);
+\item regression: \code{"numeric"} (on the original scale of the outcome);
+\item survival: \code{"linear_pred"} (default), \code{"risk"} or \code{"survival"}; see
+"Survival predictions".
 }}
 
-\item{eval_time}{Times at which to predict survival probabilities.}
+\item{eval_time}{For \code{type = "survival"}: the times at which to give
+survival probabilities, in the units of the follow-up time.}
 
-\item{...}{Unused.}
+\item{...}{Must be empty.}
 }
 \value{
-A tibble.
+A tibble with one row per sample, in the order of \code{new_data}. Its
+columns follow the tidymodels naming: \code{.pred_class}; \verb{.pred_<class>} for
+probabilities; \code{.pred}; \code{.pred_linear_pred}; \code{.pred_risk}; and for
+\code{type = "survival"} a list-column \code{.pred} holding, per sample, a tibble
+of \code{.eval_time} and \code{.pred_survival}.
 }
 \description{
-Returns predictions as a tibble with one row per sample, using the column
-naming conventions of tidymodels (\code{.pred_class}, \verb{.pred_<level>}, \code{.pred},
-\code{.pred_linear_pred}, \code{.pred_time}).
+Makes predictions from a fitted model for any samples whose omics data
+(and covariates, if the model has them) you supply. The data are prepared
+exactly as they were for fitting: scaled with the stored means and
+standard deviations, and with missing values treated by the method the
+model was fitted with (see \code{missing} in \code{\link[=bn_control]{bn_control()}}).
 }
+\details{
+Predictions for the samples the model was fitted to look better than
+predictions for new patients will be. To judge a model, predict for
+samples it has not seen, or use \code{\link[=bn_cv]{bn_cv()}}.
+}
+\section{Survival predictions}{
+
+A Cox model predicts each patient's risk \emph{relative to other patients},
+not when the event will happen.
+\itemize{
+\item \code{"linear_pred"} is the risk score (the log relative hazard). Higher
+means higher risk; only differences between patients mean anything. It
+is what a concordance index (C-index) is computed from:
+\code{survival::concordance(Surv(time, event) ~ score, reverse = TRUE)}, where
+\code{reverse = TRUE} says that a higher score should go with a shorter time.
+\item \code{"risk"} is \code{exp()} of the risk score: the hazard relative to a patient
+whose score is 0.
+\item \code{"survival"} is the predicted probability of being event-free at each
+time in \code{eval_time}. It combines the risk score with the baseline hazard
+estimated from the training samples (Breslow's estimator).
+}
+}
+
 \examples{
+\dontshow{if (torch::torch_is_installed() && requireNamespace("survival", quietly = TRUE)) withAutoprint(\{ # examplesIf}
+sim <- bn_simulate(n = 200, seed = 1)
+train <- 1:150
+test <- 151:200
+rows <- function(omics, i) lapply(omics, function(m) m[i, ])
+fit <- bn_fit(survival::Surv(time, event) ~ age, data = sim$clinical[train, ],
+              omics = rows(sim$omics, train), graph = sim$graph,
+              control = bn_control(epochs = 30, seed = 1))
+# risk scores for patients the model has not seen
+p <- predict(fit, rows(sim$omics, test), covariates = sim$clinical[test, ])
+head(p)
+# how well do they order the patients? (0.5 = chance, 1 = perfect)
+survival::concordance(survival::Surv(time, event) ~ p$.pred_linear_pred,
+                      data = sim$clinical[test, ], reverse = TRUE)$concordance
+# probability of being event-free at 2 and 5 years, first patient
+predict(fit, rows(sim$omics, test), covariates = sim$clinical[test, ],
+        type = "survival", eval_time = c(2, 5))$.pred[[1]]
+\dontshow{\}) # examplesIf}
 \dontshow{if (binnr::tcga_cached("BRCA") && torch::torch_is_installed()) withAutoprint(\{ # examplesIf}
 brca <- tcga_cohort("BRCA")
 g <- pathway_graph(reactome_tcga$gene_sets, reactome_tcga$hierarchy)

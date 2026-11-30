@@ -104,7 +104,7 @@ test_that("informative errors for bad inputs", {
   g <- toy_layered()
   expect_error(bn_fit(d$x, d$y[-1], graph = g), "has 19")
   x_na <- d$x; x_na[1, 1] <- NA
-  expect_error(bn_fit(x_na, d$y, graph = g), "missing")
+  expect_error(bn_fit(x_na, d$y, graph = g, control = bn_control(missing = "fail")), "missing")
   expect_error(bn_fit(d$x, d$y, graph = list()), "bn_graph")
   x_bad <- d$x; colnames(x_bad) <- paste0("X", 1:4)
   expect_error(suppressMessages(bn_fit(x_bad, d$y, graph = g)), "None")
@@ -280,11 +280,21 @@ test_that("baseline hazard matches survival::basehaz and survival predictions ar
   set.seed(3)
   lp <- rnorm(40); time <- rexp(40, exp(lp)); status <- rbinom(40, 1, 0.7)
   time[1:4] <- time[5] # ties
+  lp <- lp + 2 # a linear predictor that is not centred at zero
   bl <- binnr:::breslow(lp, time, status)
-  cf <- survival::coxph(survival::Surv(time, status) ~ offset(lp), ties = "breslow")
+  # Reference: a Cox model whose one coefficient is held at 1, so that its
+  # linear predictor is `lp` and its baseline is for lp = 0
+  cf <- survival::coxph(survival::Surv(time, status) ~ lp, init = 1,
+                        control = survival::coxph.control(iter.max = 0), ties = "breslow")
   bh <- survival::basehaz(cf, centered = FALSE)
-  expect_equal(bl$cumhaz, bh$hazard)
+  expect_equal(bl$cumhaz, bh$hazard[match(bl$time, bh$time)])
   expect_true(all(diff(bl$cumhaz) >= 0))
+  # and the survival probabilities that predict() derives from it
+  sf <- survival::survfit(cf, newdata = data.frame(lp = c(1, 2.5)), stype = 2, ctype = 1)
+  at <- stats::quantile(time, c(0.25, 0.5, 0.75))
+  ref <- summary(sf, times = at, extend = TRUE)$surv
+  H0 <- stats::stepfun(bl$time, c(0, bl$cumhaz))(at)
+  expect_equal(exp(-outer(H0, exp(c(1, 2.5)))), ref, ignore_attr = TRUE)
 })
 
 test_that("importance stability and targeted importance work on a toy graph", {

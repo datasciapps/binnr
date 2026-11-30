@@ -13,10 +13,10 @@ node_activations(
 )
 }
 \arguments{
-\item{object}{A \code{bn_model}.}
+\item{object}{A fitted model from \code{\link[=bn_fit]{bn_fit()}}.}
 
-\item{new_data}{Omics data (as for \code{\link[=predict.bn_model]{predict.bn_model()}}), typically the
-training or test samples.}
+\item{new_data}{Omics data (as for \code{\link[=predict.bn_model]{predict.bn_model()}}) for the samples to
+average over, typically those the model was fitted to.}
 
 \item{covariates}{Covariates for models that use them.}
 
@@ -41,6 +41,10 @@ to standard statistical tools: differential activity tests with
 Activation scores are defined only up to sign and scale (a pathway's
 downstream weights can flip or rescale it), so compare them within a fitted
 model and check stability across seeds.
+
+With masked missing values (see \code{missing} in \code{\link[=bn_control]{bn_control()}}) a node none
+of whose inputs was observed for a sample has activation \code{NA} for that
+sample.
 }
 \examples{
 \dontshow{if (binnr::tcga_cached("BRCA") && torch::torch_is_installed()) withAutoprint(\{ # examplesIf}

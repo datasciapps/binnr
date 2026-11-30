@@ -4,7 +4,7 @@
 \alias{mae_to_omics}
 \title{Extract omics matrices from a MultiAssayExperiment}
 \usage{
-mae_to_omics(mae, assays = NULL, names = NULL)
+mae_to_omics(mae, assays = NULL, names = NULL, patients = c("complete", "any"))
 }
 \arguments{
 \item{mae}{A \code{MultiAssayExperiment}.}
@@ -13,6 +13,12 @@ mae_to_omics(mae, assays = NULL, names = NULL)
 experiments that are matrix-like (e.g. \code{SummarizedExperiment}).}
 
 \item{names}{Optional short names for the omics layers.}
+
+\item{patients}{Which patients to keep: \code{"complete"} (default), those
+measured in every selected experiment, or \code{"any"}, every patient measured
+in at least one, with \code{NA} for the experiments a patient lacks. \code{\link[=bn_fit]{bn_fit()}}
+accepts such missing layers (see \code{missing} in \code{\link[=bn_control]{bn_control()}}) and asks for
+\code{"any"} itself when given a \code{MultiAssayExperiment}.}
 }
 \value{
 A list with \code{omics} (named list of matrices; rows are patients)
@@ -21,9 +27,8 @@ and \code{clinical} (a tibble of \code{colData}, in the same order).
 \description{
 Converts selected experiments of a
 \code{\link[MultiAssayExperiment:MultiAssayExperiment]{MultiAssayExperiment::MultiAssayExperiment()}} into the sample-by-feature
-matrices used by \code{\link[=bn_fit]{bn_fit()}}, keeping only patients observed in every
-selected experiment (one sample per patient), together with the matching
-clinical data.
+matrices used by \code{\link[=bn_fit]{bn_fit()}} (one row per patient, taking a patient's first
+sample when there are several), together with the matching clinical data.
 }
 \examples{
 \dontshow{if (binnr::tcga_cached("BRCA") && requireNamespace("MultiAssayExperiment", quietly = TRUE)) withAutoprint(\{ # examplesIf}
